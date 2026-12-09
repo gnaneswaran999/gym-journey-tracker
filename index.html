@@ -343,11 +343,11 @@ try{const j=JSON.parse(localStorage.getItem(LK)||"null");if(j&&j.sessions)S=Obje
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 let db=null,uid=null;const dirty=new Set();let wt=null;const chain={};
 function saveLocal(){try{localStorage.setItem(LK,JSON.stringify(S))}catch(e){}}
-function touch(k){const o=k=="settings"?S.settings:k=="bw"?S.bw:S.sessions[k.slice(1)];if(o)o.u=Date.now();dirty.add(k);saveLocal();clearTimeout(wt);wt=setTimeout(flush,500)}
+function touch(k){const o=k=="settings"?S.settings:k=="bw"?S.bw:S.sessions[k.slice(1)];if(o)o.u=Date.now();G.dirty=true;dirty.add(k);saveLocal();clearTimeout(wt);wt=setTimeout(flush,500)}
 function docOf(k){return k=="settings"?S.settings:k=="bw"?S.bw:S.sessions[k.slice(1)]}
 function flush(){gSched();if(!db||!uid)return;for(const k of [...dirty]){dirty.delete(k);const o=docOf(k);if(!o)continue;const data=JSON.parse(JSON.stringify(Object.assign({k},o)));chain[k]=(chain[k]||Promise.resolve()).then(()=>db.collection("data/users/"+uid).doc(k).set(data)).then(()=>setSync("Saved to your Claude account")).catch(()=>{dirty.add(k);setSync("Saved on this device (sync retrying)")})}}
 function setSync(t){$("sync").textContent=t||"Syncing…";$("sync").style.setProperty("--st",EMBED&&!G.tok?"#ff9500":"");$("stNote").textContent=G.tok?"Your workouts save automatically to a secret GitHub Gist in your GitHub account a moment after every change, and load from it each time you open the app. Connect the same token on your other phone or laptop and they share the same data. A copy also stays in this browser so the app works offline.":t=="Saved to your Claude account"?"Your workouts are saved privately to your Claude account (only you can see them), so they come back every time you open this page, on any device where you're signed in. A copy also stays in this browser.":"Your workouts are saved inside this browser on this device (its local storage). Nothing is uploaded anywhere, and they come back every time you open this link in the same browser. Clearing browser data or switching phone or browser starts empty, so tap Copy all data now and then and keep the backup in a note."}
-window.addEventListener("pagehide",()=>{saveLocal();flush();if(G.tok&&!G.bad&&G.id)try{fetch(GA+"/gists/"+G.id,{method:"PATCH",keepalive:true,headers:{Authorization:"Bearer "+G.tok,"Content-Type":"application/json"},body:JSON.stringify({files:{[GF]:{content:blob()}}})})}catch(e){}});
+window.addEventListener("pagehide",()=>{saveLocal();flush();if(G.tok&&!G.bad&&G.id&&G.dirty)try{fetch(GA+"/gists/"+G.id,{method:"PATCH",keepalive:true,headers:{Authorization:"Bearer "+G.tok,"Content-Type":"application/json"},body:JSON.stringify({files:{[GF]:{content:blob()}}})})}catch(e){}});
 document.addEventListener("visibilitychange",()=>{if(document.hidden){saveLocal();flush()}});
 async function connect(){
  if(!(window.claude&&window.claude.use))return;
@@ -364,8 +364,8 @@ async function connect(){
 }
 /* ---------- GitHub Gist sync (hosted version) ---------- */
 const GD="Gym Journey Tracker data",GF="gym-data.json",GA="https://api.github.com";
-const G={tok:"",id:"",busy:false,again:false,t:null};try{G.tok=localStorage.getItem("gymGistToken")||"";G.id=localStorage.getItem("gymGistId")||""}catch(e){}
-const gh=(p,o={})=>fetch(GA+p,Object.assign({},o,{headers:{Authorization:"Bearer "+G.tok,Accept:"application/vnd.github+json","Content-Type":"application/json"}})).then(r=>{if(!r.ok)throw r.status;return r.json()});
+const G={tok:"",id:"",busy:false,again:false,t:null,dirty:false,pulling:false};try{G.tok=localStorage.getItem("gymGistToken")||"";G.id=localStorage.getItem("gymGistId")||""}catch(e){}
+const gh=(p,o={})=>fetch(GA+p,Object.assign({},o,{cache:"no-store",headers:{Authorization:"Bearer "+G.tok,Accept:"application/vnd.github+json","Content-Type":"application/json"}})).then(r=>{if(!r.ok)throw r.status;return r.json()});
 const blob=()=>JSON.stringify({app:"gym-tracker",v:2,sessions:S.sessions,settings:S.settings,bw:S.bw});
 function mergeIn(j){let ch=false;if(!j||typeof j!="object")return ch;
  for(const d in j.sessions||{}){const x=j.sessions[d];if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||!x||typeof x!="object")continue;const l=S.sessions[d];if(!l||(+x.u||0)>(l.u||0)){const ex={};for(const id in x.ex||{})if(EX[id]&&Array.isArray(x.ex[id]))ex[id]=x.ex[id].map(y=>({w:num(y.w),r:num(y.r),d:y.d?1:0}));S.sessions[d]={date:d,rt:R[x.rt]?x.rt:WEEK[pd(d).getDay()],ex,note:String(x.note||"").slice(0,2000),start:+x.start||0,last:+x.last||0,u:+x.u||0};ch=true}}
@@ -376,11 +376,24 @@ function gState(t,bad){const e=$("sync");e.textContent=t;e.style.setProperty("--
 async function gFind(){if(G.id)return G.id;for(let p=1;p<=5;p++){const l=await gh("/gists?per_page=100&page="+p);const f=l.find(g=>g.description==GD&&g.files&&g.files[GF]);if(f){G.id=f.id;break}if(l.length<100)break}
  if(!G.id){const c=await gh("/gists",{method:"POST",body:JSON.stringify({description:GD,public:false,files:{[GF]:{content:blob()}}})});G.id=c.id}
  try{localStorage.setItem("gymGistId",G.id)}catch(e){}return G.id}
-async function gPull(){if(!G.tok)return;try{gState("Syncing…");await gFind();const g=await gh("/gists/"+G.id);const f=g.files&&g.files[GF];let txt=f&&f.content;if(f&&f.truncated&&f.raw_url)txt=await fetch(f.raw_url).then(r=>r.text());
-  let j=null;try{j=JSON.parse(txt||"null")}catch(e){}if(mergeIn(j)){saveLocal();renderAll();tDraw()}
-  if(txt!=blob())gSched(10);else gState("Synced to GitHub")}catch(e){gState(e==401?"GitHub token rejected":"Offline, saved on this device",true);if(e==401)G.bad=true}}
+async function gRemote(){await gFind();const g=await gh("/gists/"+G.id);const f=g.files&&g.files[GF];let txt=f&&f.content;if(f&&f.truncated&&f.raw_url)txt=await fetch(f.raw_url,{cache:"no-store"}).then(r=>r.text());
+ let j=null;try{j=JSON.parse(txt||"null")}catch(e){}return j}
+/* true when this device holds anything newer than (or missing from) the remote copy */
+function needPush(j){if(!j||typeof j!="object")return true;const rs=j.sessions||{};
+ for(const d in S.sessions){const u=S.sessions[d].u||0;if(u&&(!rs[d]||u>(+rs[d].u||0)))return true}
+ if((S.settings.u||0)>(+(j.settings&&j.settings.u)||0))return true;
+ if((S.bw.u||0)>(+(j.bw&&j.bw.u)||0))return true;return false}
+/* redraw after a remote merge without resetting the video or interrupting typing */
+let rpend=false;const typing=()=>{const a=document.activeElement;return!!(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))};
+function gRender(){if(typing()){rpend=true;return}rpend=false;
+ if(tab=="workout"){if($("rtSel").value!=rtOf(cur))renderWorkout();else{renderList();if(sel&&$("dbody"))renderDetail(false);updStats();const s=sess(cur);$("note").value=(s&&s.note)||""}}
+ else renderAll();tDraw()}
+document.addEventListener("focusout",()=>{if(rpend)setTimeout(()=>{if(rpend&&!typing())gRender()},300)});
+async function gPull(quiet){if(!G.tok||G.bad||G.pulling)return;G.pulling=true;try{if(!quiet)gState("Syncing…");const j=await gRemote();if(mergeIn(j)){saveLocal();gRender()}
+  if(needPush(j)){G.dirty=true;gSched(10)}else gState("Synced to GitHub")}catch(e){gState(e==401?"GitHub token rejected":"Offline, saved on this device",true);if(e==401)G.bad=true}G.pulling=false}
 function gSched(ms=1500){if(!G.tok||G.bad)return;clearTimeout(G.t);G.t=setTimeout(gPush,ms)}
-async function gPush(){if(G.busy){G.again=true;return}G.busy=true;try{await gFind();await gh("/gists/"+G.id,{method:"PATCH",body:JSON.stringify({files:{[GF]:{content:blob()}}})});gState("Synced to GitHub")}catch(e){gState("Offline, will retry",true);clearTimeout(G.t);G.t=setTimeout(gPush,15000)}G.busy=false;if(G.again){G.again=false;gSched(300)}}
+async function gPush(){if(G.busy){G.again=true;return}G.busy=true;try{const j=await gRemote();if(mergeIn(j)){saveLocal();gRender()}
+  G.dirty=false;await gh("/gists/"+G.id,{method:"PATCH",body:JSON.stringify({files:{[GF]:{content:blob()}}})});gState("Synced to GitHub")}catch(e){G.dirty=true;gState("Offline, will retry",true);clearTimeout(G.t);G.t=setTimeout(gPush,15000)}G.busy=false;if(G.again){G.again=false;gSched(300)}}
 function gBox(){const b=$("gistBox");if(!b)return;if(!EMBED){b.style.display="none";return}
  b.innerHTML=G.tok?`<p class="sm" style="margin:0 0 8px"><b>Cloud save is on.</b> Every change saves to your GitHub account automatically.</p><div class="row"><button class="pri" data-act="pairShow">Add another device</button><button data-act="gsync">Sync now</button><button data-act="goff">Disconnect this device</button></div><div id="pair" style="display:none;margin-top:10px"></div>`
  :`<ol class="sm" style="margin:0 0 8px;padding-left:18px"><li><a href="https://github.com/settings/tokens/new?scopes=gist&description=Gym%20Journey%20Tracker" target="_blank" rel="noopener">Open GitHub's token page ↗</a> (the gist box is already ticked).</li><li>Set Expiration to "No expiration", scroll down and press Generate token.</li><li>Copy the token and paste it below. Keep it private and don't share it in chats.</li></ol><div class="row"><input id="gTok" type="password" autocomplete="off" placeholder="Paste token (starts with ghp_)" style="flex:1 1 220px"><button class="pri" data-act="gon">Turn on cloud save</button></div><div class="sm mu" id="gMsg" style="margin-top:6px"></div>`}
@@ -594,6 +607,11 @@ window.addEventListener("hashchange",()=>show(location.hash.slice(1)));
 let paired=false;if(location.hash.startsWith("#pair=")){const t=decodeURIComponent(location.hash.slice(6)).trim();history.replaceState(null,"",location.pathname+"#workout");if(EMBED&&/^[A-Za-z0-9_]{20,255}$/.test(t)){G.tok=t;G.id="";G.bad=false;try{localStorage.setItem("gymGistToken",t);localStorage.removeItem("gymGistId")}catch(e){}paired=true}}
 setSync("Saved on this device");renderPre();tDraw();show(location.hash.slice(1)||"workout");if(paired)setTimeout(()=>toast("This device is connected. Cloud save is on."),400);
 setTimeout(connect,0);gBox();if(G.tok){setSync("");gPull()}
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&G.tok)gPull()});
+/* keep devices in step: poll while visible, and pull as soon as the app is looked at again */
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&G.tok)gPull(true)});
+window.addEventListener("focus",()=>{if(G.tok)gPull(true)});
+window.addEventListener("online",()=>{if(G.tok){G.bad=false;gPull(true)}});
+window.addEventListener("pageshow",e=>{if(e.persisted&&G.tok)gPull(true)});
+setInterval(()=>{if(G.tok&&!G.bad&&!document.hidden&&!G.busy&&!G.dirty&&navigator.onLine!==false)gPull(true)},10000);
 }
 </script></body></html>
